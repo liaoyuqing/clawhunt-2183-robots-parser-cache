@@ -1,0 +1,10 @@
+# AC 状态表（由 tools/run_checks.py 生成）
+
+AC | 状态 | 期望 | 实测 | 证据文件
+--- | --- | --- | --- | ---
+AC1 | PASS | 30 条构造的 robots 规则用例判定全部正确 | 32 passed in 0.62s | docs/checks/pytest-ac1.txt
+AC2 | PASS | robots 返回 503 时该主机所有 URL 判定为禁止 | 18 passed in 0.35s | docs/checks/pytest-ac2.txt
+AC3 | PASS | robots 返回 404 时判定为允许 | 18 passed in 0.34s | docs/checks/pytest-ac3.txt
+AC4 | PASS | 缓存 24 小时内重复判定不再发起网络请求 | 7 passed in 0.32s | docs/checks/pytest-ac4.txt
+
+全量: 109 passed, 1 warning in 3.80s
