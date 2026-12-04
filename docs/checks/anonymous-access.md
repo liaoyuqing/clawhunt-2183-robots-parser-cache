@@ -7,11 +7,11 @@
 
 | 检查 | URL | HTTP | 实测 |
 | --- | --- | --- | --- |
-| 源码打包下载 | `https://codeload.github.com/liaoyuqing/clawhunt-2183-robots-parser-cache/tar.gz/refs/heads/main` | 200 | `content-type: application/x-gzip`，36227 字节 |
-| 解包后跑测试 | 解包目录执行 `python -m pytest` | — | `109 passed, 1 warning in 1.51s` |
-| 解包后 AC1 | `python -m pytest tests/test_parser_cases.py` | — | `32 passed in 0.29s` |
-| 解包后 AC2/AC3 | `python -m pytest tests/test_policy_status.py` | — | `18 passed in 0.30s` |
-| 解包后 AC4 | `python -m pytest tests/test_cache_ttl.py` | — | `7 passed in 0.27s` |
+| 源码打包下载 | `https://codeload.github.com/liaoyuqing/clawhunt-2183-robots-parser-cache/tar.gz/refs/heads/main` | 200 | `content-type: application/x-gzip`，约 36 KB |
+| 解包后跑测试 | 解包目录执行 `python -m pytest` | — | `109 passed, 1 warning in 1.72s` |
+| 解包后 AC1 | `python -m pytest tests/test_parser_cases.py` | — | `32 passed in 0.33s` |
+| 解包后 AC2/AC3 | `python -m pytest tests/test_policy_status.py` | — | `18 passed in 0.31s` |
+| 解包后 AC4 | `python -m pytest tests/test_cache_ttl.py` | — | `7 passed in 0.31s` |
 
 解包后的文件数：45 个（与本地 `git ls-tree -r HEAD --name-only` 一致），
 且不含任何临时占位文件。
