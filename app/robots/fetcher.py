@@ -1,11 +1,17 @@
-"""抓取层：按 host 取回 robots.txt。
+"""
+抓取层：按 host 取回 robots.txt。
 
 接口 ``RobotsFetcher`` 是唯一的取数入口，判定层只依赖这个协议，因此：
 
-* 单元测试一律注入离线桩（``StaticRobotsFetcher`` / ``RecordingFetcher``），
-  绝不发起真实外网请求；
-* 生产实现 ``HttpsRobotsFetcher`` 带 SSRF 防护（拒绝内网/环回/保留地址、
-  拒绝非法主机名、只允许 https、限制响应体大小）。
+* 单元测试一律注入离线桩（``StaticRobotsFetcher``），绝不发起真实外网请求；
+* 生产实现 ``HttpsRobotsFetcher`` 带 SSRF 防护：拒绝环回 / 私网 / 保留地址、
+  拒绝 IP 字面量与 IPv6 字面量、只允许 https、限制响应体大小，
+  **并且对每一次重定向逐跳重新校验目标主机**（跳数上限 ``MAX_REDIRECTS``）。
+
+重定向为什么必须逐跳校验：标准库的 ``urlopen`` 默认会自动跟随 30x，
+一个公网域名只要 302 到内网地址就能绕过入口处的单次校验。本模块显式**禁用自动跟随**
+（``_NoAutoRedirect`` 让 30x 以 ``HTTPError`` 抛出），拿到 ``Location`` 后
+逐跳重跑 ``is_public_host``，任一跳不合法即按 ``OUTCOME_UNREACHABLE`` 返回并写明原因。
 """
 
 from __future__ import annotations
@@ -14,9 +20,11 @@ import ipaddress
 import socket
 from dataclasses import dataclass
 from typing import Protocol
+from urllib.parse import urljoin, urlsplit
 
 __all__ = [
     "HttpsRobotsFetcher",
+    "MAX_REDIRECTS",
     "RobotsFetchResult",
     "RobotsFetcher",
     "StaticRobotsFetcher",
@@ -32,6 +40,10 @@ OUTCOME_SERVER_ERROR = "server_error"
 OUTCOME_RATE_LIMITED = "rate_limited"
 OUTCOME_UNREACHABLE = "unreachable"
 
+# 重定向最多跟随几跳；超过即判失败（不猜、不无限追随）。
+MAX_REDIRECTS = 3
+REDIRECT_CODES = (301, 302, 303, 307, 308)
+
 
 @dataclass(frozen=True)
 class RobotsFetchResult:
@@ -45,6 +57,7 @@ class RobotsFetchResult:
     retry_after_seconds: float | None = None
     truncated: bool = False
     content_length: int | None = None
+    redirects: int = 0
 
     @property
     def ok(self) -> bool:
@@ -86,10 +99,10 @@ class StaticRobotsFetcher:
     测试用它替代真实网络；``calls`` 是「证明第二次判定没有再发网络请求」的证据。
     """
 
-    def __init__(self, responses: dict[str, RobotsFetchResult] | None = None, default: RobotsFetchResult | None = None) -> None:
+    def __init__(self, responses: dict | None = None, default: RobotsFetchResult | None = None) -> None:
         self.responses = dict(responses or {})
         self.default = default
-        self.calls: list[str] = []
+        self.calls: list = []
 
     def fetch(self, host: str) -> RobotsFetchResult:
         self.calls.append(host)
@@ -100,10 +113,11 @@ class StaticRobotsFetcher:
         return RobotsFetchResult(host=host, status=404, outcome=OUTCOME_NOT_FOUND)
 
 
-def is_public_host(host: str, resolver=None) -> tuple[bool, str]:
+def is_public_host(host: str, resolver=None) -> tuple:
     """SSRF 防护：主机名合法且解析到的地址全部是公网地址才算通过。
 
     ``resolver`` 可注入（测试用假解析器），默认用系统解析。
+    IP 字面量主机一律拒绝：即使它解析到公网地址也不放行，避免用 IP 绕过域名层校验。
     """
     host = (host or "").strip().lower()
     if not host:
@@ -113,8 +127,6 @@ def is_public_host(host: str, resolver=None) -> tuple[bool, str]:
     if host.startswith("[") or host.endswith("]"):
         return False, "ipv6 literal host is not allowed"
     try:
-        # IP 字面量一律不作为抓取目标：即使解析到公网地址也不放行，
-        # 避免用 IP 绕过域名白名单。
         ipaddress.ip_address(host)
         return False, "ip literal host is not allowed"
     except ValueError:
@@ -136,11 +148,42 @@ def is_public_host(host: str, resolver=None) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _header_value(headers, name: str):
+    """不区分大小写地取响应头（假 opener 与 urllib 的 headers 都能用）。"""
+    if not headers:
+        return None
+    direct = headers.get(name)
+    if direct is not None:
+        return direct
+    lowered = name.lower()
+    for key, value in headers.items():
+        if str(key).lower() == lowered:
+            return value
+    return None
+
+
+
+def _build_no_redirect_opener():
+    """构造一个**不自动跟随 30x** 的 opener：重定向以 HTTPError 抛出。"""
+    import urllib.request
+
+    class _NoAutoRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            # 返回 None = 不处理该重定向，urllib 会把它变成 HTTPError，
+            # 交给 fetch 逐跳做 SSRF 校验。
+            return None
+
+    return urllib.request.build_opener(_NoAutoRedirectHandler)
+
+
 class HttpsRobotsFetcher:
-    """真实抓取实现：``https://{host}/robots.txt``，带 SSRF 防护与体积上限。
+    """真实抓取实现：``https://{host}/robots.txt``，带逐跳 SSRF 防护与体积上限。
 
     HTTP 客户端通过构造参数注入（默认用标准库 urllib，避免引入第三方 SDK）；
     ``resolver`` 同样可注入，便于离线测试。
+
+    重定向处理：禁用自动跟随 → 取 ``Location`` → 逐跳重跑 ``is_public_host`` →
+    最多 ``MAX_REDIRECTS`` 跳；任一跳不合法或超限都返回 ``OUTCOME_UNREACHABLE``。
     """
 
     def __init__(
@@ -166,16 +209,63 @@ class HttpsRobotsFetcher:
                 outcome=OUTCOME_UNREACHABLE,
                 error="ssrf guard rejected host: " + reason,
             )
-        url = "https://" + host + "/robots.txt"
-        try:
-            status, headers, payload = self._open(url)
-        except Exception as exc:  # 网络错误一律按不可达处理
-            return RobotsFetchResult(
-                host=host,
-                status=0,
-                outcome=OUTCOME_UNREACHABLE,
-                error=type(exc).__name__ + ": " + str(exc),
-            )
+
+        current = "https://" + host + "/robots.txt"
+        hops = 0
+        while True:
+            try:
+                status, headers, payload = self._open(current)
+            except Exception as exc:  # 网络错误一律按不可达处理
+                return RobotsFetchResult(
+                    host=host,
+                    status=0,
+                    outcome=OUTCOME_UNREACHABLE,
+                    error=type(exc).__name__ + ": " + str(exc),
+                    redirects=hops,
+                )
+            if status not in REDIRECT_CODES:
+                break
+            if hops >= MAX_REDIRECTS:
+                return RobotsFetchResult(
+                    host=host,
+                    status=status,
+                    outcome=OUTCOME_UNREACHABLE,
+                    error="redirect limit exceeded (max " + str(MAX_REDIRECTS) + " hops)",
+                    redirects=hops,
+                )
+            location = _header_value(headers, "Location")
+            if not location:
+                return RobotsFetchResult(
+                    host=host,
+                    status=status,
+                    outcome=OUTCOME_UNREACHABLE,
+                    error="redirect without Location header",
+                    redirects=hops,
+                )
+            target = urljoin(current, str(location))
+            parts = urlsplit(target)
+            scheme = (parts.scheme or "").lower()
+            if scheme != "https":
+                return RobotsFetchResult(
+                    host=host,
+                    status=status,
+                    outcome=OUTCOME_UNREACHABLE,
+                    error="redirect hop " + str(hops + 1) + " rejected: scheme " + scheme + " is not https",
+                    redirects=hops,
+                )
+            target_host = (parts.hostname or "").strip().lower()
+            hop_ok, hop_reason = is_public_host(target_host, self.resolver)
+            if not hop_ok:
+                return RobotsFetchResult(
+                    host=host,
+                    status=status,
+                    outcome=OUTCOME_UNREACHABLE,
+                    error="redirect hop " + str(hops + 1) + " rejected: " + hop_reason,
+                    redirects=hops,
+                )
+            current = target
+            hops += 1
+
         outcome = classify_status(status)
         retry_after = _parse_retry_after(headers)
         if outcome != OUTCOME_OK:
@@ -185,6 +275,7 @@ class HttpsRobotsFetcher:
                 outcome=outcome,
                 error="http status " + str(status),
                 retry_after_seconds=retry_after,
+                redirects=hops,
             )
         truncated = len(payload) > self.max_bytes
         if truncated:
@@ -196,17 +287,20 @@ class HttpsRobotsFetcher:
             body=payload.decode("utf-8", errors="replace"),
             truncated=truncated,
             content_length=len(payload),
+            redirects=hops,
         )
 
     def _open(self, url: str):
+        """取一个 URL，**不跟随重定向**：30x 以 HTTPError 的形式返回状态码与响应头。"""
         if self.opener is not None:
             return self.opener(url)
         import urllib.error
         import urllib.request
 
         request = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
+        opener = _build_no_redirect_opener()
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with opener.open(request, timeout=self.timeout) as response:
                 body = response.read(self.max_bytes + 1)
                 return response.status, dict(response.headers), body
         except urllib.error.HTTPError as exc:
@@ -219,9 +313,7 @@ class HttpsRobotsFetcher:
 
 
 def _parse_retry_after(headers) -> float | None:
-    if not headers:
-        return None
-    value = headers.get("Retry-After") or headers.get("retry-after")
+    value = _header_value(headers, "Retry-After")
     if not value:
         return None
     try:

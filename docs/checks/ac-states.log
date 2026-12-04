@@ -2,9 +2,11 @@
 
 AC | 状态 | 期望 | 实测 | 证据文件
 --- | --- | --- | --- | ---
-AC1 | PASS | 30 条构造的 robots 规则用例判定全部正确 | 32 passed in 0.53s | docs/checks/pytest-ac1.txt
-AC2 | PASS | robots 返回 503 时该主机所有 URL 判定为禁止 | 18 passed in 0.69s | docs/checks/pytest-ac2.txt
-AC3 | PASS | robots 返回 404 时判定为允许 | 18 passed in 0.79s | docs/checks/pytest-ac3.txt
-AC4 | PASS | 缓存 24 小时内重复判定不再发起网络请求 | 7 passed in 0.60s | docs/checks/pytest-ac4.txt
+AC1 | PASS | 30 条构造的 robots 规则用例判定全部正确 | 32 passed in 0.38s | docs/checks/pytest-ac1.txt
+AC2 | PASS | robots 返回 503 时该主机所有 URL 判定为禁止 | 18 passed in 0.31s | docs/checks/pytest-ac2.txt
+AC3 | PASS | robots 返回 404 时判定为允许 | 18 passed in 0.35s | docs/checks/pytest-ac3.txt
+AC4 | PASS | 缓存 24 小时内重复判定不再发起网络请求 | 7 passed in 0.29s | docs/checks/pytest-ac4.txt
+S1 | PASS | robots 抓取的 SSRF 防护：逐跳校验 + 跳数上限 | 17 passed in 0.34s | docs/checks/pytest-ssrf.txt
+S2 | PASS | 离线用例不发起任何真实网络访问 | 5 passed in 0.81s | docs/checks/pytest-offline.txt
 
-全量: 109 passed, 1 warning in 3.65s
+全量: 122 passed, 1 warning in 1.96s

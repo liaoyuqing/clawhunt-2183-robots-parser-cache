@@ -11,7 +11,13 @@ robots.txt 解析、缓存与可抓取判定。
 """
 
 from .cache import CacheEntry, InMemoryRobotsCache, RedisRobotsCache, RobotsCache
-from .fetcher import HttpsRobotsFetcher, RobotsFetchResult, RobotsFetcher, StaticRobotsFetcher
+from .fetcher import (
+    MAX_REDIRECTS,
+    HttpsRobotsFetcher,
+    RobotsFetchResult,
+    RobotsFetcher,
+    StaticRobotsFetcher,
+)
 from .guard import CrawlGuard, FetchGate, GateOutcome
 from .parser import (
     DEFAULT_USER_AGENT,
@@ -37,6 +43,7 @@ __all__ = [
     "GateOutcome",
     "Group",
     "HttpsRobotsFetcher",
+    "MAX_REDIRECTS",
     "InMemoryRobotsCache",
     "RedisRobotsCache",
     "RobotsCache",

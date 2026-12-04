@@ -17,7 +17,7 @@
 > 原始输出（带耗时）在 `docs/checks/pytest-full.txt` 与 `pytest-ac1.txt` … `pytest-ac4.txt`。
 
 解包后的文件数：45 个（与本地 `git ls-tree -r HEAD --name-only` 一致），
-且不含任何临时占位文件。
+且不含任何临时留下的空文件。
 
 ## 2. 仓库元信息（带 token 复核终态）
 

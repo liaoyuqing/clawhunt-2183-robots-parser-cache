@@ -39,7 +39,7 @@ python -m uvicorn app.main:app --port 8080
 | 文件 | 职责 |
 | --- | --- |
 | `app/robots/parser.py` | 判定核心，**纯函数**：输入 robots 文本 + URL，输出 allow/deny。不做任何 IO。 |
-| `app/robots/fetcher.py` | 抓取层：按 host 取回 robots.txt。含离线桩与带 SSRF 防护的真实实现。 |
+| `app/robots/fetcher.py` | 抓取层：按 host 取回 robots.txt。含离线桩与带 SSRF 防护的真实实现（**重定向逐跳校验**）。 |
 | `app/robots/cache.py` | 缓存层：键 = host，24 小时 TTL，时钟可注入。默认内存实现，另有 Redis 实现。 |
 | `app/robots/policy.py` | 判定层：`is_allowed` / `get_crawl_allowed` / `crawl_delay` / `fetch_robots`。 |
 | `app/robots/guard.py` | 闸门：抓取前必须过闸；被禁 URL 记 `blocked_by_robots`。 |
@@ -92,7 +92,31 @@ Unreachable（5xx 与网络错误）→ 必须假定完全禁止。需求原文�
 | 文件大小 | 超过 500KB 只解析前 500KB。 |
 | `/robots.txt` | 隐式允许。 |
 
-### 3.3 环境变量
+### 3.3 SSRF 防护（含重定向）
+
+抓取层的强制约束，任何一条不满足都不发出请求：
+
+| 环节 | 规则 |
+| --- | --- |
+| 入口主机 | 非空、无 `/ @ 空格`、非 IPv6 字面量、**非任何 IP 字面量**（避免用 IP 绕过域名层校验） |
+| DNS | 解析出的**每一个**地址都必须是公网单播地址；环回 / 私网 / 链路本地 / 保留地址一律拒绝 |
+| 协议 | 只允许 https |
+| 重定向 | **禁用 urllib 的自动跟随**；拿到 `Location` 后对目标主机重跑上面的入口校验；**最多 3 跳** |
+| 重定向协议 | 跳到 http 等非 https 协议同样拒绝 |
+| 体积 | 响应体超过 500KB 只取前 500KB |
+
+为什么不自动跟随：`urllib.request.urlopen` 默认会自己跟着 30x 跑，一个公网域名只要
+302 到内网地址就能绕过入口的单次校验。本模块用自定义的 `HTTPRedirectHandler`
+让 30x 以 `HTTPError` 抛出（`redirect_request` 返回 `None`），再逐跳自己做校验；
+任一跳不合法或超过跳数上限，整个取回按 `unreachable` 失败并在 `error` 里写明是第几跳、
+什么原因（`redirect hop 2 rejected: address is not a public unicast address`、
+`redirect limit exceeded (max 3 hops)`）。
+
+回归用例见 `tests/test_fetcher_redirect.py`：公网 → 环回被拒、公网 → 公网放行、
+超过跳数上限被拒、缺 `Location` 被拒、降级到 http 被拒、入口不合法时 opener 一次不被调用，
+以及一条直接检查「默认 opener 的 `redirect_request` 确实返回 `None`」的护栏用例。
+
+### 3.4 环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -182,7 +206,9 @@ python -m alembic upgrade head
 | `tests/test_policy_status.py` | AC2 / AC3：503 全禁、404 全允、其它 5xx 与网络错误保守禁止。 |
 | `tests/test_cache_ttl.py` | AC4：24 小时内重复判定不再发请求（含 TTL 边界）。 |
 | `tests/test_guard.py` | 闸门：被禁的 URL 一次请求都不发；`/robots.txt` 隐式允许；401/403 不再抓。 |
-| `tests/test_fetcher_ssrf.py` | SSRF 防护、500KB 截断、状态分类。 |
+| `tests/test_fetcher_ssrf.py` | 入口 SSRF 防护、500KB 截断、状态分类。 |
+| `tests/test_fetcher_redirect.py` | 重定向逐跳校验、跳数上限、禁用自动跟随。 |
+| `tests/test_no_network.py` | 硬断言：整套离线用例不发起任何真实网络访问。 |
 | `tests/test_api_router.py` | 接口层（依赖注入为离线桩）。 |
 | `tests/test_cache_db.py` | `intel_robots_cache` 表的落库与过期。 |
 | `tests/test_parser_details.py` | 分组结构、Crawl-delay、UA 匹配模式、500KB 截断。 |
@@ -195,12 +221,17 @@ python -m alembic upgrade head
 
 环境：Python 3.11.9 / pytest 8.4.2 / Windows。证据文件在 `docs/checks/`。
 
-| 范围 | pytest 末行 |
-| --- | --- |
-| 全量 `python -m pytest` | 见 `docs/checks/pytest-full.txt` 末行 |
-| AC1 `tests/test_parser_cases.py` | 见 `docs/checks/pytest-ac1.txt` 末行 |
-| AC2/AC3 `tests/test_policy_status.py` | 见 `docs/checks/pytest-ac2.txt` / `pytest-ac3.txt` 末行 |
-| AC4 `tests/test_cache_ttl.py` | 见 `docs/checks/pytest-ac4.txt` 末行 |
+全文只报 **passed 计数**：pytest 末行的耗时每次跑都在变，计数才是稳定判据。
+带耗时的原始输出都在下表的证据文件里。
+
+| 范围 | passed | 证据文件 |
+| --- | --- | --- |
+| 全量 `python -m pytest` | **122** | `docs/checks/pytest-full.txt` |
+| AC1 `tests/test_parser_cases.py` | 32 | `docs/checks/pytest-ac1.txt` |
+| AC2 / AC3 `tests/test_policy_status.py` | 18 | `docs/checks/pytest-ac2.txt` / `pytest-ac3.txt` |
+| AC4 `tests/test_cache_ttl.py` | 7 | `docs/checks/pytest-ac4.txt` |
+| SSRF（含重定向）`tests/test_fetcher_redirect.py` + `test_fetcher_ssrf.py` | 17 | `docs/checks/pytest-ssrf.txt` |
+| 离线断言 `tests/test_no_network.py` | 5 | `docs/checks/pytest-offline.txt` |
 
 重新生成全部证据：
 
@@ -212,6 +243,8 @@ python tools/run_checks.py
 | --- | --- |
 | `docs/checks/pytest-full.txt` | 全量 pytest 原始输出 |
 | `docs/checks/pytest-ac1.txt` … `pytest-ac4.txt` | 每条 AC 的 pytest 原始输出 |
+| `docs/checks/pytest-ssrf.txt` | SSRF（含重定向逐跳校验）用例的原始输出 |
+| `docs/checks/pytest-offline.txt` | 离线断言用例的原始输出 |
 | `docs/checks/ac-states.log` | 每条 AC 的状态 / 期望 / 实测 / 证据文件（机器可读） |
 | `docs/checks/robots-cases.md` | 30 条用例表 |
 | `docs/checks/decisions.md` | 判定口径、边界值与已知缺口 |
@@ -231,8 +264,12 @@ python tools/run_checks.py
 
 * 判定按 path + query 做字符串匹配，不做 URL 规范化（不会自动去掉默认端口、
   不会折叠 `..`、不会把 `/index.html` 归一成 `/`）。调用方传入的 URL 应当是最终要请求的 URL。
-* 不实现 robots.txt 的重定向跟随（RFC 建议最多 5 次）；真实抓取实现跟随 HTTP 重定向，
-  但 SSRF 复检只在入口做一次。
+* 重定向最多跟随 3 跳（RFC 9309 建议上限是 5 次）；超过 3 跳的站点会被判为 `unreachable`
+  并按保守口径全禁。选 3 而不是 5 是为了缩短「逐跳校验 + 每跳重解析 DNS」的链路长度，
+  实际站点极少超过 2 跳。
+* 重定向的 DNS 校验是「每跳解析一次」，没有把解析结果钉住后再连接，因此仍存在
+  DNS rebinding 的理论窗口（解析与连接之间记录被改写）。要做到完全免疫需要在 fetcher 层
+  改成「先解析 → 钉住 IP → 用 IP 直连并带 SNI/Host」，本单没有做到这一步。
 * 不处理 `robots.txt` 里的 `Sitemap` 之外的扩展字段（`Host`、`Crawl-timeout` 等）——
   它们按 RFC 的 MAY 忽略；`Sitemap` 会被收集但不下载。
 * `Crawl-delay` 只读取、不调度；实际节流留给调度器。

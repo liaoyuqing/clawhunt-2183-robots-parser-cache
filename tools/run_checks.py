@@ -21,6 +21,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "docs" / "checks"
 
+SECURITY_TARGETS = [
+    ("S1", "robots 抓取的 SSRF 防护：逐跳校验 + 跳数上限",
+     ["tests/test_fetcher_redirect.py", "tests/test_fetcher_ssrf.py"], "docs/checks/pytest-ssrf.txt"),
+    ("S2", "离线用例不发起任何真实网络访问",
+     ["tests/test_no_network.py"], "docs/checks/pytest-offline.txt"),
+]
+
 AC_TARGETS = [
     ("AC1", "30 条构造的 robots 规则用例判定全部正确",
      ["tests/test_parser_cases.py"], "docs/checks/pytest-ac1.txt"),
@@ -72,13 +79,23 @@ def main() -> int:
             ac_id + " | " + status + " | " + expectation + " | " + measured + " | " + evidence
         )
 
+    for check_id, expectation, targets, evidence in SECURITY_TARGETS:
+        code, output = run_pytest(targets)
+        (ROOT / evidence).write_text(output, encoding="utf-8")
+        overall = overall or code
+        measured = last_line(output)
+        status = "PASS" if code == 0 else "FAIL"
+        log_lines.append(
+            check_id + " | " + status + " | " + expectation + " | " + measured + " | " + evidence
+        )
+
     log_lines.append("")
     log_lines.append("全量: " + full_last)
     log_lines.append("")
     (OUT_DIR / "ac-states.log").write_text(chr(10).join(log_lines), encoding="utf-8")
     print(full_last)
     for line in log_lines:
-        if line.startswith("AC"):
+        if line.startswith("AC") or line.startswith("S"):
             print(line)
     return overall
 
